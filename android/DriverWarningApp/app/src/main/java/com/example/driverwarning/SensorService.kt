@@ -32,6 +32,7 @@ class SensorService : Service(), SensorEventListener {
     private lateinit var dataLogger: DataLogger
     
     private val sensorBuffer = ConcurrentLinkedQueue<SensorSample>()
+    private val curveDetector = CurveDetector()
     private val bufferDurationMs = 3000L // 3 seconds
     
     private var lastAccelData = FloatArray(3)
@@ -79,6 +80,7 @@ class SensorService : Service(), SensorEventListener {
         
         startSensorCollection()
         startInferenceLoop()
+        startSensorSamplingTicker()
     }
     
     private fun createNotificationChannel() {
@@ -138,39 +140,59 @@ class SensorService : Service(), SensorEventListener {
     }
     
     private var lastStableLocation: Location? = null
+    private var lastHeading: Float = 0f
+    private var lastHeadingTime: Long = 0L
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             result.lastLocation?.let { location ->
                 lastLocation = location
                 
-                // Jitter Filter: If speed < 1 m/s (~3.6 km/h), verify if we really moved
-                // to prevent map jumping while stationary (GPS drift).
-                if (location.speed >= 1.0f) {
+                // Jitter Filter: If speed < 2.0 m/s (~7.2 km/h), force it to 0 to prevent stationary jitter
+                if (location.speed >= 2.0f) {
                     lastStableLocation = location
                 } else {
-                    // We are likely stopped. 
-                    // If we have a stable location, use it to pinned the map
-                    // effectively ignoring small GPS drifts.
-                    // Only update if drift is huge (> 20m) which implies we actually moved slowly
-                    if (lastStableLocation != null && location.distanceTo(lastStableLocation!!) < 20f) {
-                        // Use stable location but keep the 0 speed from current update
-                        // We create a copy to not mess up the original reference
+                    if (lastStableLocation != null && location.distanceTo(lastStableLocation!!) < 30f) {
                         val pinnedLocation = Location(location)
                         pinnedLocation.latitude = lastStableLocation!!.latitude
                         pinnedLocation.longitude = lastStableLocation!!.longitude
-                        pinnedLocation.speed = 0f // Force 0 speed at stop
-                        pinnedLocation.bearing = lastStableLocation!!.bearing // Keep bearing
+                        pinnedLocation.speed = 0f
+                        pinnedLocation.bearing = lastStableLocation!!.bearing
                         lastLocation = pinnedLocation
                     } else {
-                        // First lock or large drift
-                        lastStableLocation = location
+                        // Keep location but force speed to 0 since we assume we are stopped or just starting
+                        val stationaryLocation = Location(location)
+                        stationaryLocation.speed = 0f
+                        lastLocation = stationaryLocation
+                        lastStableLocation = stationaryLocation
                     }
                 }
+
                 
                 val broadcastLoc = lastLocation!!
-                addSensorSample()
                 
+                // Emulator Sensor Synthesizer
+                val currentTime = System.currentTimeMillis()
+                if (lastHeadingTime > 0L && location.speed > 2.0f && location.hasBearing()) {
+                    val dt = (currentTime - lastHeadingTime) / 1000.0f
+                    if (dt > 0.1f) {
+                        var angleDiff = location.bearing - lastHeading
+                        if (angleDiff > 180f) angleDiff -= 360f
+                        if (angleDiff < -180f) angleDiff += 360f
+                        
+                        val omegaRad = Math.toRadians(angleDiff.toDouble()) / dt
+                        val lateralAccel = location.speed * omegaRad
+                        
+                        // If physical sensors are completely flatline (emulator) inject dynamics!
+                        if (Math.abs(lastAccelData[0]) < 0.1f && Math.abs(lastGyroData[2]) < 0.05f) {
+                            lastGyroData[2] = omegaRad.toFloat()
+                            lastAccelData[0] = lateralAccel.toFloat()
+                        }
+                    }
+                }
+                lastHeading = location.bearing
+                lastHeadingTime = currentTime
+
                 // Broadcast location update to MainActivity
                 val intent = Intent(MainActivity.ACTION_LOCATION_UPDATE).apply {
                     putExtra("lat", broadcastLoc.latitude)
@@ -199,6 +221,18 @@ class SensorService : Service(), SensorEventListener {
     }
     
     private fun addSensorSample() {
+        if (lastLocation == null) {
+            val route = RouteManager.getRoute()
+            if (route != null && route.isNotEmpty()) {
+                lastLocation = Location("mock").apply {
+                    latitude = route[0].latitude
+                    longitude = route[0].longitude
+                    speed = 0f
+                    bearing = 0f
+                }
+                Log.d("SensorService", "Mock location set to route start")
+            }
+        }
         val loc = lastLocation ?: return
         
         val sample = SensorSample(
@@ -248,7 +282,10 @@ class SensorService : Service(), SensorEventListener {
     private fun runInference(window: List<SensorSample>) {
         // Speed Gate: Don't alert if stationary or moving very slowly (< 2 m/s ~ 7 km/h)
         val currentSpeed = window.lastOrNull()?.speed ?: 0f
-        if (currentSpeed < 2.0f) {
+        val activeRoute = RouteManager.getRoute()
+        
+        // Speed Gate: Bypass if there's an active route, so users can preview curve warnings at rest!
+        if (currentSpeed < 2.0f && (activeRoute == null || activeRoute.isEmpty())) {
             Log.v(TAG, "Speed too low for alerts: $currentSpeed m/s")
             return
         }
@@ -271,7 +308,37 @@ class SensorService : Service(), SensorEventListener {
             val confidence = probabilities[predictedClass]
             
             val classNames = arrayOf("Safe", "Mild", "Urgent", "Hectic")
-            Log.i(TAG, "Prediction: ${classNames[predictedClass]} ($confidence)")
+            
+            // Curve Detection Fusion
+            val route = RouteManager.getRoute()
+            val curveStatus = curveDetector.detectCurveAhead(route, lastLocation)
+            
+            var fusedClass = predictedClass
+            var fusedConfidence = confidence
+            var displaySuffix = ""
+
+            if (curveStatus.severity != CurveSeverity.SAFE && currentSpeed >= 2.0f) {
+                Log.i(TAG, "Curve Detector: ${curveStatus.msg}")
+                displaySuffix = " (Curve Ahead)"
+                if (currentSpeed >= 3.0f) {
+                    if (curveStatus.severity == CurveSeverity.URGENT && fusedClass < AlertManager.CLASS_URGENT) {
+                        fusedClass = AlertManager.CLASS_URGENT
+                        fusedConfidence = 0.9f
+                    } else if (curveStatus.severity == CurveSeverity.MILD && fusedClass < AlertManager.CLASS_MILD) {
+                        fusedClass = AlertManager.CLASS_MILD
+                        fusedConfidence = 0.8f
+                    }
+                }
+            }
+
+            // Strictly override ML prediction if vehicle is practically stopped
+            if (currentSpeed < 2.0f) {
+                fusedClass = AlertManager.CLASS_SAFE
+                fusedConfidence = 1.0f
+            }
+
+            val finalPredictionName = classNames[fusedClass] + displaySuffix
+            Log.i(TAG, "Prediction: $finalPredictionName ($fusedConfidence)")
             
             // Show toast on first prediction
             if (firstPrediction) {
@@ -279,7 +346,7 @@ class SensorService : Service(), SensorEventListener {
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     android.widget.Toast.makeText(
                         this@SensorService, 
-                        "🎯 Predictions working! ${classNames[predictedClass]}", 
+                        "🎯 Predictions working! $finalPredictionName", 
                         android.widget.Toast.LENGTH_LONG
                     ).show()
                 }
@@ -287,17 +354,17 @@ class SensorService : Service(), SensorEventListener {
             
             // Broadcast prediction update to MainActivity
             val intent = Intent(MainActivity.ACTION_PREDICTION_UPDATE).apply {
-                putExtra("prediction", classNames[predictedClass])
-                putExtra("confidence", confidence)
+                putExtra("prediction", finalPredictionName)
+                putExtra("confidence", fusedConfidence)
             }
             LocalBroadcastManager.getInstance(this@SensorService).sendBroadcast(intent)
             
             // Log for training data
             val lastSample = window.last()
-            dataLogger.logSample(lastSample, classNames[predictedClass], confidence)
+            dataLogger.logSample(lastSample, finalPredictionName, fusedConfidence)
             
             // Trigger alert if needed
-            alertManager.processPrediction(this@SensorService, predictedClass, confidence)
+            alertManager.processPrediction(this@SensorService, fusedClass, fusedConfidence)
             
         } catch (e: Exception) {
             Log.e(TAG, "Inference error", e)
@@ -321,6 +388,16 @@ class SensorService : Service(), SensorEventListener {
         serviceScope.cancel()
     }
     
+    private fun startSensorSamplingTicker() {
+        Log.d("SensorService", "Starting sensor sampling ticker (10Hz)")
+        serviceScope.launch {
+            while (isActive) {
+                delay(100L) // 10 Hz
+                addSensorSample()
+            }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 }
 

@@ -68,15 +68,17 @@ class FeatureExtractor {
         
         val features = FloatArray(9)
         
-        // 1. current_speed - last speed in window
-        features[0] = window.last().speed
+        val clampedSpeeds = window.map { it.speed.coerceIn(5f, 18f) }
+        
+        // 1. current_speed - last speed in window (clamped to prevent OOD panic at high speeds)
+        features[0] = clampedSpeeds.last()
         
         // 2. mean_speed - average speed
-        features[1] = window.map { it.speed }.average().toFloat()
+        features[1] = clampedSpeeds.average().toFloat()
         
         // 3. speed_std - standard deviation of speed
         val meanSpeed = features[1]
-        val variance = window.map { (it.speed - meanSpeed).pow(2) }.average()
+        val variance = clampedSpeeds.map { (it - meanSpeed).pow(2) }.average()
         features[2] = sqrt(variance).toFloat()
         
         // 4. gyro_z_mean - average absolute yaw rate
@@ -85,11 +87,11 @@ class FeatureExtractor {
         // 5. gyro_z_max - max absolute yaw rate
         features[4] = window.map { abs(it.gyroZ) }.maxOrNull() ?: 0f
         
-        // 6. acc_y_mean - average absolute lateral acceleration
-        features[5] = window.map { abs(it.accY) }.average().toFloat()
+        // 6. acc_y_mean - average absolute lateral acceleration (Android Lateral is accX)
+        features[5] = window.map { abs(it.accX) }.average().toFloat()
         
-        // 7. acc_y_max - max absolute lateral acceleration
-        features[6] = window.map { abs(it.accY) }.maxOrNull() ?: 0f
+        // 7. acc_y_max - max absolute lateral acceleration (Android Lateral is accX)
+        features[6] = window.map { abs(it.accX) }.maxOrNull() ?: 0f
         
         // 8. curve_radius - from GPS polyline
         val gpsPoints = window.takeLast(5).map { Pair(it.lat, it.lon) }

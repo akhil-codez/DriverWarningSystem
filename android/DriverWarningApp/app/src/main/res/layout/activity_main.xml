@@ -200,17 +200,35 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Set Destination"
-            android:textColor="#E5E7EB"
-            android:textSize="18sp"
-            android:textStyle="bold"
-            android:layout_marginBottom="16dp" />
+            android:text="Start Position"
+            android:textColor="#9CA3AF"
+            android:textSize="13sp"
+            android:layout_marginBottom="4dp" />
+
+        <EditText
+            android:id="@+id/startInput"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Current Location (Leave blank)"
+            android:textColor="#FFFFFF"
+            android:textColorHint="#4B5563"
+            android:background="@drawable/dark_overlay"
+            android:padding="12dp"
+            android:layout_marginBottom="12dp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Destination"
+            android:textColor="#9CA3AF"
+            android:textSize="13sp"
+            android:layout_marginBottom="4dp" />
 
         <EditText
             android:id="@+id/destinationInput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="Enter lat,lon (e.g. 37.77,-122.42)"
+            android:hint="Address or lat,lon (e.g. 37.77, -122.42)"
             android:textColor="#FFFFFF"
             android:textColorHint="#9CA3AF"
             android:background="@drawable/dark_overlay"
@@ -242,28 +260,49 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Visual Alert Overlay (Flashes for warnings) -->
-    <FrameLayout
+    <!-- Visual Alert Banner (Flashes for warnings) -->
+    <androidx.cardview.widget.CardView
         android:id="@+id/visualAlertOverlay"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="#80FF0000"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:layout_marginBottom="32dp"
         android:visibility="gone"
-        android:elevation="100dp">
+        map:cardCornerRadius="32dp"
+        map:cardElevation="32dp"
+        map:cardBackgroundColor="#E6FF5252">
         
-        <TextView
-            android:id="@+id/visualAlertText"
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:text="URGENT"
-            android:textColor="#FFFFFF"
-            android:textSize="48sp"
-            android:textStyle="bold"
-            android:shadowColor="#000000"
-            android:shadowDx="2"
-            android:shadowDy="2"
-            android:shadowRadius="4" />
-    </FrameLayout>
+            android:orientation="horizontal"
+            android:gravity="center"
+            android:paddingStart="40dp"
+            android:paddingEnd="40dp"
+            android:paddingTop="20dp"
+            android:paddingBottom="20dp">
+            
+            <ImageView
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:src="@android:drawable/ic_dialog_alert"
+                android:tint="#FFFFFF"
+                android:layout_marginEnd="16dp" />
+                
+            <TextView
+                android:id="@+id/visualAlertText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="URGENT"
+                android:textColor="#FFFFFF"
+                android:textSize="26sp"
+                android:textStyle="bold"
+                android:letterSpacing="0.05"
+                android:shadowColor="#40000000"
+                android:shadowDx="1"
+                android:shadowDy="1"
+                android:shadowRadius="2" />
+        </LinearLayout>
+    </androidx.cardview.widget.CardView>
 
 </FrameLayout>

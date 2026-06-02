@@ -32,12 +32,13 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback, android.hardware.S
     private lateinit var stopButton: Button
     private lateinit var debugButton: ImageButton
     private lateinit var settingsButton: ImageButton
-    private lateinit var visualAlertOverlay: android.view.View
+    private lateinit var visualAlertOverlay: androidx.cardview.widget.CardView
     private lateinit var visualAlertText: TextView
     
     private var googleMap: GoogleMap? = null
     private var currentMarker: Marker? = null
     private var isFirstLocation = true
+    private lateinit var routeCalculator: RouteCalculator
     
     private lateinit var sensorManager: android.hardware.SensorManager
     private var rotationVector: android.hardware.Sensor? = null
@@ -136,69 +137,63 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback, android.hardware.S
         return LatLng(Math.toDegrees(newLatRad), Math.toDegrees(newLonRad))
     }
 
-    private fun simulateRoute() {
-        if (googleMap == null) {
-            android.widget.Toast.makeText(this, "⚠️ Map not ready yet!", android.widget.Toast.LENGTH_SHORT).show()
-            return
-        }
-        
-        isNavigating = true
-        
-        googleMap?.let { map ->
-            map.clear()
-            
-            val startLat = currentMarker?.position?.latitude ?: 37.7749
-            val startLon = currentMarker?.position?.longitude ?: -122.4194
-            val startPos = LatLng(startLat, startLon)
-            
-            val p1 = computeOffset(startPos, 100.0, currentBearing.toDouble())
-            val p2 = computeOffset(p1, 50.0, (currentBearing + 45).toDouble())
-            val p3 = computeOffset(p2, 100.0, (currentBearing + 45).toDouble())
-            
-            val polylineOptions = com.google.android.gms.maps.model.PolylineOptions()
-                .add(startPos)
-                .add(p1)
-                .add(p2)
-                .add(p3)
-                .color(android.graphics.Color.BLUE)
-                .width(15f)
-            
-            map.addPolyline(polylineOptions)
-            
-            map.addMarker(
-                MarkerOptions()
-                    .position(startPos)
-                    .title("Start")
-                    .icon(com.google.android.gms.maps.model.BitmapDescriptorFactory.defaultMarker(com.google.android.gms.maps.model.BitmapDescriptorFactory.HUE_GREEN))
-            )
-            
-            map.addMarker(
-                MarkerOptions()
-                    .position(p3)
-                    .title("Destination")
-                    .icon(com.google.android.gms.maps.model.BitmapDescriptorFactory.defaultMarker(com.google.android.gms.maps.model.BitmapDescriptorFactory.HUE_RED))
-            )
+    private fun fetchAndDrawRoute(start: String, destination: String) {
+        if (googleMap == null) return
 
-            map.addMarker(
-                MarkerOptions()
-                    .position(p1)
-                    .title("⚠️ Sharp Curve Detected")
-                    .icon(com.google.android.gms.maps.model.BitmapDescriptorFactory.defaultMarker(com.google.android.gms.maps.model.BitmapDescriptorFactory.HUE_ORANGE))
-            )
-            
-            val bounds = com.google.android.gms.maps.model.LatLngBounds.Builder()
-                .include(startPos)
-                .include(p1)
-                .include(p3)
-                .build()
-            
-            try {
-                map.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 200))
-            } catch (e: Exception) {
-                map.moveCamera(CameraUpdateFactory.newLatLngZoom(startPos, 17f))
+        val currentLocation = currentMarker?.position ?: LatLng(37.7749, -122.4194)
+
+        routeCalculator.fetchRoute(start, destination, currentLocation) { points, error ->
+            if (error != null) {
+                android.widget.Toast.makeText(this, "Error: $error", android.widget.Toast.LENGTH_LONG).show()
+                return@fetchRoute
             }
-            
-            android.widget.Toast.makeText(this, "⚠️ DEMO: Simulated Sharp Curve Ahead generated!", android.widget.Toast.LENGTH_LONG).show()
+
+            if (points != null && points.isNotEmpty()) {
+                googleMap?.clear()
+                isNavigating = true
+                RouteManager.setRoute(points)
+
+                // Add current location marker again
+                currentMarker = googleMap?.addMarker(
+                    MarkerOptions()
+                        .position(currentLocation)
+                        .title("Current Location")
+                        .rotation(currentBearing)
+                        .flat(true)
+                        .anchor(0.5f, 0.5f)
+                )
+
+                val polylineOptions = com.google.android.gms.maps.model.PolylineOptions()
+                    .addAll(points)
+                    .color(android.graphics.Color.BLUE)
+                    .width(15f)
+
+                googleMap?.addPolyline(polylineOptions)
+
+                googleMap?.addMarker(
+                    MarkerOptions()
+                        .position(points.first())
+                        .title("Start")
+                        .icon(com.google.android.gms.maps.model.BitmapDescriptorFactory.defaultMarker(com.google.android.gms.maps.model.BitmapDescriptorFactory.HUE_GREEN))
+                )
+
+                googleMap?.addMarker(
+                    MarkerOptions()
+                        .position(points.last())
+                        .title(destination)
+                        .icon(com.google.android.gms.maps.model.BitmapDescriptorFactory.defaultMarker(com.google.android.gms.maps.model.BitmapDescriptorFactory.HUE_RED))
+                )
+
+                val bounds = com.google.android.gms.maps.model.LatLngBounds.Builder()
+                points.forEach { bounds.include(it) }
+                try {
+                    googleMap?.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(), 200))
+                } catch (e: Exception) {
+                    googleMap?.animateCamera(CameraUpdateFactory.newLatLngZoom(currentLocation, 15f))
+                }
+
+                android.widget.Toast.makeText(this, "Route fetched. Curve detection active.", android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
     }
     
@@ -213,6 +208,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback, android.hardware.S
         
         initViews()
         initMap()
+        routeCalculator = RouteCalculator(this)
         checkPermissions()
         setupListeners()
         registerReceivers()
@@ -222,18 +218,18 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback, android.hardware.S
     }
     
     private fun triggerVisualAlert(severity: String) {
-        val color = when (severity) {
-            "Hectic" -> android.graphics.Color.parseColor("#CCF44336") // Lush Red
-            "Urgent" -> android.graphics.Color.parseColor("#B3FF9800") // Deep Orange
-            "Mild"   -> android.graphics.Color.parseColor("#99FFEB3B") // Bright Yellow
+        val color = when {
+            severity.startsWith("Hectic") -> android.graphics.Color.parseColor("#CCF44336") // Lush Red
+            severity.startsWith("Urgent") -> android.graphics.Color.parseColor("#B3FF9800") // Deep Orange
+            severity.startsWith("Mild")   -> android.graphics.Color.parseColor("#99FFEB3B") // Bright Yellow
             else -> return // No visual alert for "Safe"
         }
         
-        val textColor = if (severity == "Mild") android.graphics.Color.BLACK else android.graphics.Color.WHITE
+        val textColor = if (severity.startsWith("Mild")) android.graphics.Color.BLACK else android.graphics.Color.WHITE
         
         visualAlertText.text = severity.uppercase()
         visualAlertText.setTextColor(textColor)
-        visualAlertOverlay.setBackgroundColor(color)
+        visualAlertOverlay.setCardBackgroundColor(color)
         visualAlertOverlay.visibility = android.view.View.VISIBLE
         visualAlertOverlay.alpha = 1.0f
         
@@ -271,6 +267,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback, android.hardware.S
     private lateinit var navButton: ImageButton
     private lateinit var layersButton: ImageButton
     private lateinit var destinationContainer: android.view.View
+    private lateinit var startInput: android.widget.EditText
     private lateinit var destinationInput: android.widget.EditText
     private lateinit var startNavButton: Button
     private lateinit var cancelNavButton: Button
@@ -287,6 +284,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback, android.hardware.S
         navButton = findViewById(R.id.navButton)
         layersButton = findViewById(R.id.layersButton)
         destinationContainer = findViewById(R.id.destinationContainer)
+        startInput = findViewById(R.id.startInput)
         destinationInput = findViewById(R.id.destinationInput)
         startNavButton = findViewById(R.id.startNavButton)
         cancelNavButton = findViewById(R.id.cancelNavButton)
@@ -413,16 +411,24 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback, android.hardware.S
         cancelNavButton.setOnClickListener {
             destinationContainer.visibility = android.view.View.GONE
             isNavigating = false
+            RouteManager.clearRoute()
             currentMarker?.position?.let { 
                  googleMap?.animateCamera(CameraUpdateFactory.newLatLngZoom(it, 17f))
             }
         }
         
         startNavButton.setOnClickListener {
-            val input = destinationInput.text.toString()
-            if (input.isNotEmpty()) {
+            val startStr = startInput.text.toString()
+            val destStr = destinationInput.text.toString()
+            
+            if (startStr.trim().isEmpty() && currentMarker?.position == null) {
+                android.widget.Toast.makeText(this, "⚠️ GPS not locked yet. Enter Start manually or wait for map to load.", android.widget.Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+
+            if (destStr.isNotEmpty()) {
                 destinationContainer.visibility = android.view.View.GONE
-                simulateRoute()
+                fetchAndDrawRoute(startStr, destStr)
                 statusText.text = "🗺️ NAVIGATING TO DESTINATION"
             }
         }

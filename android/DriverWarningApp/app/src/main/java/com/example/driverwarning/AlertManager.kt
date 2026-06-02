@@ -23,8 +23,8 @@ class AlertManager(private val context: Context) {
     }
     
     private var lastAlertTime = 0L
-    private var lastAlertClass = CLASS_SAFE // Track last alert severity
-    private val cooldownMs = 5000L // 5 seconds between alerts
+    private var lastAlertClass = 0 // Track last alert severity
+    private val cooldownMs = 30000L // 30 seconds between alerts (guarantees absolutely NO continuous spamming)
     private val confidenceThreshold = 0.4f // Lowered to 40% for testing
     
     companion object {
@@ -36,8 +36,6 @@ class AlertManager(private val context: Context) {
         const val CLASS_URGENT = 2
         const val CLASS_HECTIC = 3
     }
-    
-    // ...
     
     fun processPrediction(context: Context, predictedClass: Int, probability: Float) {
         // Load vehicle settings
@@ -64,12 +62,13 @@ class AlertManager(private val context: Context) {
             }
         }
 
+        val currentTime = System.currentTimeMillis()
+        val isCooldownOver = (currentTime - lastAlertTime) > cooldownMs
+
         // Check if unsafe
         if (predictedClass > CLASS_SAFE && probability > dynamicThreshold) {
-            val currentTime = System.currentTimeMillis()
             
             val isEscalating = predictedClass > lastAlertClass
-            val isCooldownOver = (currentTime - lastAlertTime) > cooldownMs
             
             if (isEscalating || isCooldownOver) {
                 // Trigger appropriate alert
@@ -91,8 +90,9 @@ class AlertManager(private val context: Context) {
                 lastAlertClass = predictedClass
             }
         } else {
-            // Calm down state if safe for a while
-            if (System.currentTimeMillis() - lastAlertTime > 2000) {
+            // Calm down state ONLY if the full physical cooldown has passed safely!
+            // This prevents "shimmering" signals from resetting the escalation bypass and spamming buzzers.
+            if (isCooldownOver) {
                 lastAlertClass = CLASS_SAFE
             }
         }
